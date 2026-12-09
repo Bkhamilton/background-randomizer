@@ -1,0 +1,120 @@
+"""Generate native-resolution wallpapers using libvips and Windows IDesktopWallpaper."""
+import argparse
+import json
+import logging
+import math
+import random
+import sys
+import uuid
+from pathlib import Path
+import pyvips
+
+ROOT = Path(__file__).resolve().parent
+EXTENSIONS = {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
+DEFAULTS = dict(image_directory="images", output_directory="output",
+                interval_minutes=120, max_zoom_out=6)
+
+def crop_box(sw, sh, w, h, max_zoom, rng=random):
+    # Exact output aspect ratio, with integer source dimensions.
+    g = math.gcd(w, h)
+    a, b = w // g, h // g
+    limit = min(sw // a, sh // b, int(g * max_zoom))
+    if limit < g:
+        raise ValueError("Source is smaller than native resolution")
+    scale = rng.randint(g, limit)
+    cw, ch = a * scale, b * scale
+    return rng.randint(0, sw-cw), rng.randint(0, sh-ch), cw, ch
+
+def render(sources, target, w, h, max_zoom):
+    candidates = list(sources)
+    random.shuffle(candidates)
+    for source in candidates:
+        try:
+            im = pyvips.Image.new_from_file(str(source), access="random").autorot()
+            x, y, cw, ch = crop_box(im.width, im.height, w, h, max_zoom)
+            crop = im.crop(x, y, cw, ch)
+            crop = crop.colourspace("srgb")
+            if crop.hasalpha():
+                crop = crop.flatten(background=[0, 0, 0])
+            if crop.format != "uchar":
+                crop = crop.cast("uchar", shift=True)
+            crop = crop.resize(w/cw, vscale=h/ch, kernel="lanczos3")
+            if (crop.width, crop.height) != (w, h):
+                raise ValueError("Unexpected resized dimensions")
+            crop.jpegsave(str(target), Q=96, subsample_mode="off")
+            logging.info("%s: crop %s -> %sx%s", source.name, (x,y,cw,ch), w,h)
+            return
+        except (pyvips.Error, ValueError, OSError) as exc:
+            logging.warning("Skipping %s: %s", source, exc)
+    raise RuntimeError("No usable source images for this monitor")
+
+def windows_apply(sources, output, max_zoom):
+    # PowerShell hosts the COM interface, with paths passed via JSON files.
+    import subprocess
+    helper = ROOT / "desktop.ps1"
+    def invoke(*args):
+        return subprocess.check_output(["powershell.exe", "-NoProfile",
+            "-ExecutionPolicy", "Bypass", "-File", str(helper), *args],
+            text=True, encoding="utf-8")
+    monitors = json.loads(invoke("-Mode", "List"))
+    if isinstance(monitors, dict):
+        monitors = [monitors]
+    if not monitors:
+        raise RuntimeError("No active monitors found")
+    generation = output / uuid.uuid4().hex
+    generation.mkdir()
+    assignments = []
+    for index, m in enumerate(monitors):
+        path = generation / f"monitor-{index}.jpg"
+        render(sources, path, m["Width"], m["Height"], max_zoom)
+        assignments.append({"Id": m["Id"], "Path": str(path)})
+    manifest = generation / "assignments.json"
+    manifest.write_text(json.dumps(assignments), encoding="utf-8")
+    invoke("-Mode", "Apply", "-Manifest", str(manifest))
+    # Keep current and previous generation; never delete unrelated files.
+    import shutil
+    old = sorted((p for p in output.iterdir() if p.is_dir()
+                  and len(p.name)==32 and all(c in "0123456789abcdef" for c in p.name)
+                  and (p/"assignments.json").is_file() and p != generation),
+                 key=lambda p:p.stat().st_mtime, reverse=True)
+    for p in old[1:]:
+        shutil.rmtree(p, ignore_errors=True)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--preview", nargs=2, type=int, metavar=("WIDTH","HEIGHT"))
+    args = parser.parse_args()
+    config = DEFAULTS.copy()
+    if (ROOT/"config.json").exists():
+        config.update(json.loads((ROOT/"config.json").read_text(encoding="utf-8-sig")))
+    zoom = float(config["max_zoom_out"])
+    if not math.isfinite(zoom) or not 1 <= zoom <= 100:
+        raise ValueError("max_zoom_out must be between 1 and 100")
+    output = (ROOT / config["output_directory"]).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=output/"rotation.log", level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        directory = (ROOT / config["image_directory"]).resolve()
+        sources = [p for p in directory.rglob("*") if p.is_file()
+                   and p.suffix.lower() in EXTENSIONS and not p.is_relative_to(output)]
+        if not sources:
+            raise RuntimeError(f"No images found in {directory}")
+        pyvips.cache_set_max_mem(128 * 1024 * 1024)
+        pyvips.cache_set_max(0)
+        if args.preview:
+            w,h = args.preview
+            if min(w,h) <= 0:
+                raise ValueError("Preview dimensions must be positive")
+            render(sources, output/"preview.jpg", w,h,zoom)
+            print(output/"preview.jpg")
+        elif sys.platform == "win32":
+            windows_apply(sources, output, zoom)
+        else:
+            raise RuntimeError("Wallpaper application requires Windows; use --preview")
+    except Exception:
+        logging.exception("Rotation failed")
+        raise
+
+if __name__ == "__main__":
+    main()
