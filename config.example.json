@@ -2,5 +2,10 @@
   "image_directory": "images",
   "interval_minutes": 120,
   "max_zoom_out": 6,
-  "output_directory": "output"
+  "output_directory": "output",
+  "reject_blank_regions": true,
+  "black_pixel_threshold": 3,
+  "max_blank_fraction": 0.005,
+  "max_tile_blank_fraction": 0.9,
+  "max_crop_attempts": 30
 }
