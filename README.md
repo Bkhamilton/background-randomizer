@@ -52,7 +52,19 @@ Preview without changing the desktop:
 .\.venv\Scripts\python.exe wallpaper.py --preview 1920 1080
 ```
 
-See output/rotation.log for errors and, after each successful rotation, the display name, monitor ID, wallpaper file, full source image path and crop coordinates for each assignment (or check the configured output folder). Sources are never modified. Images are sampled uniformly by file; small or unreadable sources are skipped. A random crop can include dark or empty regions. Full rotations set the Windows wallpaper position to Fill; single-display rotations preserve the existing position. Full rotations retain the current and previous output generations; single-display rotations defer cleanup so that other monitors' wallpapers remain available. Failures may leave partial outputs. Do not move the repository or virtual environment after installation; uninstall and reinstall if moving.
+See output/rotation.log for errors and, after each successful rotation, the display name, monitor ID, wallpaper file, full source image path and crop coordinates for each assignment (or check the configured output folder). Sources are never modified. Images are sampled uniformly by file; small or unreadable sources are skipped. Blank-region rejection is enabled by default; genuine dark areas can still be misclassified because RGB alone cannot prove missing data. Full rotations set the Windows wallpaper position to Fill; single-display rotations preserve the existing position. Full rotations retain the current and previous output generations; single-display rotations defer cleanup so that other monitors' wallpapers remain available. Failures may leave partial outputs. Do not move the repository or virtual environment after installation; uninstall and reinstall if moving.
+
+## Blank-region rejection
+
+The generator checks near-black RGB pixels and transparent pixels before downsampling. It measures the overall fraction and the worst local block of the mask. A rejected candidate is replaced by a new random crop, with a finite attempt limit. If any display cannot obtain a valid crop, no new wallpapers are applied. Existing config files automatically inherit the defaults.
+
+- reject_blank_regions: true; set false to disable validation.
+- black_pixel_threshold: 3 (8-bit RGB channels must all be at or below this value).
+- max_blank_fraction: 0.005 (0.5% overall).
+- max_tile_blank_fraction: 0.9 (90% within a local block).
+- max_crop_attempts: 30 per display or preview, or the number of sources if greater, so each source is tried at least once.
+
+These are heuristics, not a scientific footprint mask. Small padding slivers may pass, and very dark real data may be rejected. Adjust the thresholds if needed. Large crops require additional decoding and retries can take time. See rotation.log for rejected crop coordinates and fractions. No new dependencies or scheduler changes are required.
 
 ## Remove automatic rotation
 
