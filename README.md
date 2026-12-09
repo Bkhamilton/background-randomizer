@@ -69,3 +69,10 @@ This preserves the images, current wallpaper and configuration.
 ```
 
 Crop geometry tests cover landscape, portrait and ultrawide resolutions. Windows COM wallpaper application and Task Scheduler installation require testing on a real interactive Windows desktop. This project has not yet been validated on the target machine.
+
+### LINKS
+
+https://www.stsci.edu/contents/media/images/01M8PM9JKER78TDVV13JWZ9ATC - Large Megellanic Cloud
+https://www.stsci.edu/contents/media/images/01M8PNH1R695ME1QFH6XFKF164 - Carina Nebula
+https://www.stsci.edu/contents/media/images/01M8PPJS9E6ZSF1JZAN96VHMBM - Fornax A
+https://www.stsci.edu/contents/media/images/01M8PR7VW15VN734N59F9GHHET - Abell 3218
