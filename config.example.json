@@ -1,0 +1,6 @@
+{
+  "image_directory": "images",
+  "interval_minutes": 120,
+  "max_zoom_out": 6,
+  "output_directory": "output"
+}
