@@ -15,7 +15,7 @@ class WallpaperLoggingTests(unittest.TestCase):
             root = Path(directory)
             source = root / "source.png"
             target = root / "preview.jpg"
-            pyvips.Image.black(20, 20, bands=3).pngsave(str(source))
+            (pyvips.Image.black(20, 20, bands=3) + 20).pngsave(str(source))
             with self.assertLogs(level="INFO") as logs:
                 used, box = wallpaper.render([source], target, 10, 10, 1)
             self.assertEqual(used, source)

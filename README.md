@@ -62,7 +62,7 @@ The generator checks near-black RGB pixels and transparent pixels before downsam
 - black_pixel_threshold: 3 (8-bit RGB channels must all be at or below this value).
 - max_blank_fraction: 0.005 (0.5% overall).
 - max_tile_blank_fraction: 0.9 (90% within a local block).
-- max_crop_attempts: 30 per display or preview.
+- max_crop_attempts: 30 per display or preview, or the number of sources if greater, so each source is tried at least once.
 
 These are heuristics, not a scientific footprint mask. Small padding slivers may pass, and very dark real data may be rejected. Adjust the thresholds if needed. Large crops require additional decoding and retries can take time. See rotation.log for rejected crop coordinates and fractions. No new dependencies or scheduler changes are required.
 

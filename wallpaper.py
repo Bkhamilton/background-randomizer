@@ -41,14 +41,17 @@ def blank_fractions(crop, threshold):
     mask = (bands[0] <= threshold) & (bands[1] <= threshold) & (bands[2] <= threshold)
     if rgb.hasalpha():
         mask = mask | (bands[-1] <= threshold)
-    # Area-average into at most 16 x 16 cells, using integer shrink factors.
-    # Materialize only the tiny result, not a full-resolution RGB buffer.
-    # Use float so tiny blank fractions are not quantized away.
     mask = mask.cast("float") / 255.0
     overall = mask.avg()
-    sx = max(1, crop.width // 16)
-    sy = max(1, crop.height // 16)
-    local = mask.shrink(sx, sy).max()
+    sx = (crop.width + 15) // 16
+    sy = (crop.height + 15) // 16
+    padded_width = ((crop.width + sx - 1) // sx) * sx
+    padded_height = ((crop.height + sy - 1) // sy) * sy
+    # Normalize partial edge cells by their real pixel count.
+    padded_mask = mask.embed(0, 0, padded_width, padded_height)
+    coverage = (pyvips.Image.black(crop.width, crop.height) + 1).cast("float")
+    coverage = coverage.embed(0, 0, padded_width, padded_height)
+    local = (padded_mask.shrink(sx, sy) / coverage.shrink(sx, sy)).max()
     return overall, local
 
 
@@ -72,9 +75,10 @@ def render(sources, target, w, h, max_zoom, config=None):
     random.shuffle(candidates)
     rejected = 0
     attempts = 0
+    attempt_limit = max(config["max_crop_attempts"], len(candidates))
     # Cycle through shuffled sources so retries do not repeatedly select
     # one bad file while other sources remain untried.
-    while candidates and attempts < config["max_crop_attempts"]:
+    while candidates and attempts < attempt_limit:
         source = candidates.pop(0)
         attempts += 1
         try:
@@ -219,10 +223,10 @@ def main():
     except NoValidCrop as exc:
         logging.warning("%s; keeping existing wallpaper", exc)
         print(f"{exc}; no wallpaper changed", file=sys.stderr)
-        return
+        return 1
     except Exception:
         logging.exception("Rotation failed")
         raise
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
