@@ -12,7 +12,10 @@ import pyvips
 ROOT = Path(__file__).resolve().parent
 EXTENSIONS = {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
 DEFAULTS = dict(image_directory="images", output_directory="output",
-                interval_minutes=120, max_zoom_out=6)
+                interval_minutes=120, max_zoom_out=6,
+                reject_blank_regions=True, black_pixel_threshold=3,
+                max_blank_fraction=0.005, max_tile_blank_fraction=0.9,
+                max_crop_attempts=30)
 
 def crop_box(sw, sh, w, h, max_zoom, rng=random):
     # Exact output aspect ratio, with integer source dimensions.
@@ -25,14 +28,67 @@ def crop_box(sw, sh, w, h, max_zoom, rng=random):
     cw, ch = a * scale, b * scale
     return rng.randint(0, sw-cw), rng.randint(0, sh-ch), cw, ch
 
-def render(sources, target, w, h, max_zoom):
+class NoValidCrop(RuntimeError):
+    pass
+
+
+def blank_fractions(crop, threshold):
+    # Classify before reducing the mask so bright stars cannot hide padding.
+    rgb = crop.colourspace("srgb")
+    if rgb.format != "uchar":
+        rgb = rgb.cast("uchar", shift=True)
+    bands = rgb.bandsplit()
+    mask = (bands[0] <= threshold) & (bands[1] <= threshold) & (bands[2] <= threshold)
+    if rgb.hasalpha():
+        mask = mask | (bands[-1] <= threshold)
+    # Area-average into at most 16 x 16 cells, using integer shrink factors.
+    # Materialize only the tiny result, not a full-resolution RGB buffer.
+    # Use float so tiny blank fractions are not quantized away.
+    mask = mask.cast("float") / 255.0
+    overall = mask.avg()
+    sx = max(1, crop.width // 16)
+    sy = max(1, crop.height // 16)
+    local = mask.shrink(sx, sy).max()
+    return overall, local
+
+
+def validate_settings(config):
+    if not isinstance(config["reject_blank_regions"], bool):
+        raise ValueError("reject_blank_regions must be a boolean")
+    for key, low, high in (("black_pixel_threshold", 0, 255),
+                           ("max_crop_attempts", 1, 1000)):
+        value = config[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{key} must be an integer between {low} and {high}")
+    for key in ("max_blank_fraction", "max_tile_blank_fraction"):
+        value = config[key]
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError(f"{key} must be between 0 and 1")
+
+
+def render(sources, target, w, h, max_zoom, config=None):
+    config = DEFAULTS | (config or {})
     candidates = list(sources)
     random.shuffle(candidates)
-    for source in candidates:
+    rejected = 0
+    attempts = 0
+    # Cycle through shuffled sources so retries do not repeatedly select
+    # one bad file while other sources remain untried.
+    while candidates and attempts < config["max_crop_attempts"]:
+        source = candidates.pop(0)
+        attempts += 1
         try:
             im = pyvips.Image.new_from_file(str(source), access="random").autorot()
             x, y, cw, ch = crop_box(im.width, im.height, w, h, max_zoom)
             crop = im.crop(x, y, cw, ch)
+            if config["reject_blank_regions"]:
+                overall, local = blank_fractions(crop, config["black_pixel_threshold"])
+                if overall > config["max_blank_fraction"] or local > config["max_tile_blank_fraction"]:
+                    rejected += 1
+                    logging.info("Rejected crop from %s: %s; blank %.4f, local %.4f; attempt %d",
+                                 source, (x,y,cw,ch), overall, local, attempts)
+                    candidates.append(source)
+                    continue
             crop = crop.colourspace("srgb")
             if crop.hasalpha():
                 crop = crop.flatten(background=[0, 0, 0])
@@ -42,12 +98,13 @@ def render(sources, target, w, h, max_zoom):
             if (crop.width, crop.height) != (w, h):
                 raise ValueError("Unexpected resized dimensions")
             crop.jpegsave(str(target), Q=96, subsample_mode="off")
-            logging.info("Rendered %s from %s: crop %s -> %sx%s",
-                         target, source, (x,y,cw,ch), w,h)
+            logging.info("Rendered %s from %s: crop %s -> %sx%s; attempt %d",
+                         target, source, (x,y,cw,ch), w,h, attempts)
             return source, (x,y,cw,ch)
         except (pyvips.Error, ValueError, OSError) as exc:
             logging.warning("Skipping %s: %s", source, exc)
-    raise RuntimeError("No usable source images for this monitor")
+    raise NoValidCrop(f"No usable crop after {attempts} attempts ({rejected} blank rejections)")
+
 
 def desktop_invoke(*args):
     import subprocess
@@ -71,7 +128,7 @@ def list_monitors():
         raise RuntimeError("No active monitors found")
     return monitors
 
-def windows_apply(sources, output, max_zoom, monitor_number=None):
+def windows_apply(sources, output, max_zoom, monitor_number=None, config=None):
     monitors = list_monitors()
     if monitor_number is not None:
         selected = [m for m in monitors if m["Number"] == monitor_number]
@@ -82,10 +139,15 @@ def windows_apply(sources, output, max_zoom, monitor_number=None):
     generation.mkdir()
     assignments = []
     rendered = []
-    for index, m in enumerate(monitors):
-        path = generation / f"monitor-{index}.jpg"
-        rendered.append(render(sources, path, m["Width"], m["Height"], max_zoom))
-        assignments.append({"Id": m["Id"], "Path": str(path)})
+    try:
+        for index, m in enumerate(monitors):
+            path = generation / f"monitor-{index}.jpg"
+            rendered.append(render(sources, path, m["Width"], m["Height"], max_zoom, config))
+            assignments.append({"Id": m["Id"], "Path": str(path)})
+    except NoValidCrop:
+        import shutil
+        shutil.rmtree(generation, ignore_errors=True)
+        raise
     manifest = generation / "assignments.json"
     manifest.write_text(json.dumps(assignments), encoding="utf-8")
     args = ["-Mode", "Apply", "-Manifest", str(manifest)]
@@ -119,6 +181,7 @@ def main():
     config = DEFAULTS.copy()
     if (ROOT/"config.json").exists():
         config.update(json.loads((ROOT/"config.json").read_text(encoding="utf-8-sig")))
+    validate_settings(config)
     zoom = float(config["max_zoom_out"])
     if not math.isfinite(zoom) or not 1 <= zoom <= 100:
         raise ValueError("max_zoom_out must be between 1 and 100")
@@ -147,12 +210,16 @@ def main():
             w,h = args.preview
             if min(w,h) <= 0:
                 raise ValueError("Preview dimensions must be positive")
-            render(sources, output/"preview.jpg", w,h,zoom)
+            render(sources, output/"preview.jpg", w,h,zoom,config)
             print(output/"preview.jpg")
         elif sys.platform == "win32":
-            windows_apply(sources, output, zoom, args.monitor)
+            windows_apply(sources, output, zoom, args.monitor, config)
         else:
             raise RuntimeError("Wallpaper application requires Windows; use --preview")
+    except NoValidCrop as exc:
+        logging.warning("%s; keeping existing wallpaper", exc)
+        print(f"{exc}; no wallpaper changed", file=sys.stderr)
+        return
     except Exception:
         logging.exception("Rotation failed")
         raise
