@@ -53,9 +53,16 @@ def windows_apply(sources, output, max_zoom):
     import subprocess
     helper = ROOT / "desktop.ps1"
     def invoke(*args):
-        return subprocess.check_output(["powershell.exe", "-NoProfile",
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-STA",
             "-ExecutionPolicy", "Bypass", "-File", str(helper), *args],
-            text=True, encoding="utf-8")
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.stderr.strip():
+            logging.warning("Desktop helper %s: %s", args[1], result.stderr.strip())
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or "No diagnostic output"
+            raise RuntimeError(f"Desktop helper {args[1]} failed (exit {result.returncode}): {detail}")
+        return result.stdout
     monitors = json.loads(invoke("-Mode", "List"))
     if isinstance(monitors, dict):
         monitors = [monitors]
