@@ -1,6 +1,7 @@
 param(
     [ValidateSet('List','Apply')][string]$Mode = 'List',
-    [string]$Manifest
+    [string]$Manifest,
+    [switch]$PreservePosition
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -10,6 +11,15 @@ using System.Runtime.InteropServices;
 using System.Collections.Generic;
 [StructLayout(LayoutKind.Sequential)]
 public struct WallpaperRect { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct DisplayDevice {
+    public int cb;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+    public int StateFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+}
 [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"),
  InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IDesktopWallpaper {
@@ -33,10 +43,46 @@ public class WallpaperMonitor {
     public string Id {get;set;}
     public int Width {get;set;}
     public int Height {get;set;}
+    public int Left {get;set;}
+    public int Top {get;set;}
+    public string Name {get;set;}
+    public int? Number {get;set;}
+    public bool Primary {get;set;}
 }
 public static class DesktopControl {
     [DllImport("user32.dll")]
     static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string name, uint index, ref DisplayDevice device, uint flags);
+    static DisplayDevice NewDisplayDevice() {
+        return new DisplayDevice { cb = Marshal.SizeOf(typeof(DisplayDevice)) };
+    }
+    static void FindDisplay(WallpaperMonitor monitor) {
+        for (uint i = 0; ; i++) {
+            var adapter = NewDisplayDevice();
+            if (!EnumDisplayDevices(null, i, ref adapter, 0)) break;
+            if ((adapter.StateFlags & 1) == 0) continue;
+            for (uint j = 0; ; j++) {
+                var device = NewDisplayDevice();
+                if (!EnumDisplayDevices(adapter.DeviceName, j, ref device, 1)) break;
+                if ((device.StateFlags & 1) == 0 ||
+                    !String.Equals(device.DeviceID, monitor.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (monitor.Name != null) {
+                    monitor.Name = null;
+                    monitor.Number = null;
+                    monitor.Primary = false;
+                    return;
+                }
+                monitor.Name = adapter.DeviceName;
+                monitor.Primary = (adapter.StateFlags & 4) != 0;
+                const string prefix = @"\\.\DISPLAY";
+                int number;
+                if (adapter.DeviceName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                    Int32.TryParse(adapter.DeviceName.Substring(prefix.Length), out number) && number > 0)
+                    monitor.Number = number;
+            }
+        }
+    }
     static IDesktopWallpaper Open() {
         return (IDesktopWallpaper)Activator.CreateInstance(
             Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")));
@@ -64,9 +110,12 @@ public static class DesktopControl {
                     Console.Error.WriteLine("Skipping monitor index {0}: GetMonitorRECT returned 0x{1:X8}", i, hr);
                     continue;
                 }
-                if(r.Right>r.Left && r.Bottom>r.Top)
-                    result.Add(new WallpaperMonitor { Id=id,
-                        Width=r.Right-r.Left, Height=r.Bottom-r.Top });
+                if(r.Right>r.Left && r.Bottom>r.Top) {
+                    var monitor = new WallpaperMonitor { Id=id, Left=r.Left, Top=r.Top,
+                        Width=r.Right-r.Left, Height=r.Bottom-r.Top };
+                    FindDisplay(monitor);
+                    result.Add(monitor);
+                }
             }
             if (result.Count == 0) throw new InvalidOperationException("No active monitor rectangles returned by DesktopWallpaper; see preceding diagnostics.");
             return result.ToArray();
@@ -75,9 +124,12 @@ public static class DesktopControl {
             if(old != IntPtr.Zero) SetThreadDpiAwarenessContext(old);
         }
     }
-    public static void Apply(string id, string path) {
+    public static void Apply(string id, string path, bool preservePosition) {
         var d = Open();
-        try { d.SetPosition(4); d.SetWallpaper(id, path); }
+        try {
+            if (!preservePosition) d.SetPosition(4);
+            d.SetWallpaper(id, path);
+        }
         finally { Marshal.ReleaseComObject(d); }
     }
 }
@@ -92,6 +144,6 @@ if ($Mode -eq 'List') {
 } else {
     $items = Get-Content -LiteralPath $Manifest -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($item in $items) {
-        [DesktopControl]::Apply($item.Id, $item.Path)
+        [DesktopControl]::Apply($item.Id, $item.Path, $PreservePosition.IsPresent)
     }
 }

@@ -22,6 +22,17 @@ Alternatively, start the registered task:
 Start-ScheduledTask -TaskName 'Background Randomizer'
 ```
 
+For an on-demand refresh through a supported coding agent, use the repository's `rotate-wallpaper` skill. It runs the same wallpaper script without changing the schedule.
+
+To refresh only one display, first list the active Windows display names and their desktop positions:
+
+```powershell
+.\.venv\Scripts\python.exe wallpaper.py --list-monitors
+.\.venv\Scripts\python.exe wallpaper.py --monitor 2
+```
+
+`--monitor` selects the number in the Windows device name (for example, `DISPLAY2`). These numbers are not guaranteed to match the numbers shown by Windows Display Settings' Identify button. Check the listed positions and primary indicator before selecting a display. An unavailable or ambiguous number is rejected. Without `--monitor`, all active displays are refreshed as before; with one active display, that display is refreshed.
+
 The task runs every two hours and at login, without a console window; overlapping scheduled executions are suppressed. It runs only in your interactive user session. No network service is required after installation.
 
 ## Settings
@@ -41,7 +52,7 @@ Preview without changing the desktop:
 .\.venv\Scripts\python.exe wallpaper.py --preview 1920 1080
 ```
 
-See output/rotation.log for errors and crop coordinates (or the configured output folder). Sources are never modified. Images are sampled uniformly by file; small or unreadable sources are skipped. A random crop can include dark or empty regions. The Windows wallpaper position is set to Fill. Current and previous successful output generations are retained; failures may leave partial outputs. Do not move the repository or virtual environment after installation; uninstall and reinstall if moving.
+See output/rotation.log for errors and, after each successful rotation, the display name, monitor ID, wallpaper file, full source image path and crop coordinates for each assignment (or check the configured output folder). Sources are never modified. Images are sampled uniformly by file; small or unreadable sources are skipped. A random crop can include dark or empty regions. Full rotations set the Windows wallpaper position to Fill; single-display rotations preserve the existing position. Full rotations retain the current and previous output generations; single-display rotations defer cleanup so that other monitors' wallpapers remain available. Failures may leave partial outputs. Do not move the repository or virtual environment after installation; uninstall and reinstall if moving.
 
 ## Remove automatic rotation
 

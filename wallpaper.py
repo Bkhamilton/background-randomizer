@@ -42,42 +42,61 @@ def render(sources, target, w, h, max_zoom):
             if (crop.width, crop.height) != (w, h):
                 raise ValueError("Unexpected resized dimensions")
             crop.jpegsave(str(target), Q=96, subsample_mode="off")
-            logging.info("%s: crop %s -> %sx%s", source.name, (x,y,cw,ch), w,h)
-            return
+            logging.info("Rendered %s from %s: crop %s -> %sx%s",
+                         target, source, (x,y,cw,ch), w,h)
+            return source, (x,y,cw,ch)
         except (pyvips.Error, ValueError, OSError) as exc:
             logging.warning("Skipping %s: %s", source, exc)
     raise RuntimeError("No usable source images for this monitor")
 
-def windows_apply(sources, output, max_zoom):
-    # PowerShell hosts the COM interface, with paths passed via JSON files.
+def desktop_invoke(*args):
     import subprocess
     helper = ROOT / "desktop.ps1"
-    def invoke(*args):
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-STA",
-            "-ExecutionPolicy", "Bypass", "-File", str(helper), *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.stderr.strip():
-            logging.warning("Desktop helper %s: %s", args[1], result.stderr.strip())
-        if result.returncode:
-            detail = result.stderr.strip() or result.stdout.strip() or "No diagnostic output"
-            raise RuntimeError(f"Desktop helper {args[1]} failed (exit {result.returncode}): {detail}")
-        return result.stdout
-    monitors = json.loads(invoke("-Mode", "List"))
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-STA",
+        "-ExecutionPolicy", "Bypass", "-File", str(helper), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.stderr.strip():
+        logging.warning("Desktop helper %s: %s", args[1], result.stderr.strip())
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip() or "No diagnostic output"
+        raise RuntimeError(f"Desktop helper {args[1]} failed (exit {result.returncode}): {detail}")
+    return result.stdout
+
+def list_monitors():
+    monitors = json.loads(desktop_invoke("-Mode", "List"))
     if isinstance(monitors, dict):
         monitors = [monitors]
     if not monitors:
         raise RuntimeError("No active monitors found")
+    return monitors
+
+def windows_apply(sources, output, max_zoom, monitor_number=None):
+    monitors = list_monitors()
+    if monitor_number is not None:
+        selected = [m for m in monitors if m["Number"] == monitor_number]
+        if len(selected) != 1:
+            raise ValueError(f"Monitor {monitor_number} is unavailable or ambiguous; use --list-monitors")
+        monitors = selected
     generation = output / uuid.uuid4().hex
     generation.mkdir()
     assignments = []
+    rendered = []
     for index, m in enumerate(monitors):
         path = generation / f"monitor-{index}.jpg"
-        render(sources, path, m["Width"], m["Height"], max_zoom)
+        rendered.append(render(sources, path, m["Width"], m["Height"], max_zoom))
         assignments.append({"Id": m["Id"], "Path": str(path)})
     manifest = generation / "assignments.json"
     manifest.write_text(json.dumps(assignments), encoding="utf-8")
-    invoke("-Mode", "Apply", "-Manifest", str(manifest))
+    args = ["-Mode", "Apply", "-Manifest", str(manifest)]
+    if monitor_number is not None:
+        args.append("-PreservePosition")
+    desktop_invoke(*args)
+    for index, (assignment, (source, box)) in enumerate(zip(assignments, rendered)):
+        logging.info("Applied display %s (ID %s): wallpaper %s; source %s; crop %s",
+                     monitors[index]["Name"], assignment["Id"], assignment["Path"], source, box)
+    if monitor_number is not None:
+        return
     # Keep current and previous generation; never delete unrelated files.
     import shutil
     old = sorted((p for p in output.iterdir() if p.is_dir()
@@ -89,8 +108,14 @@ def windows_apply(sources, output, max_zoom):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--preview", nargs=2, type=int, metavar=("WIDTH","HEIGHT"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", nargs=2, type=int, metavar=("WIDTH","HEIGHT"))
+    mode.add_argument("--monitor", type=int, metavar="NUMBER",
+                      help="refresh only the given Windows DISPLAY number")
+    mode.add_argument("--list-monitors", action="store_true", help="list active Windows displays")
     args = parser.parse_args()
+    if args.monitor is not None and args.monitor < 1:
+        parser.error("--monitor must be a positive number")
     config = DEFAULTS.copy()
     if (ROOT/"config.json").exists():
         config.update(json.loads((ROOT/"config.json").read_text(encoding="utf-8-sig")))
@@ -102,6 +127,15 @@ def main():
     logging.basicConfig(filename=output/"rotation.log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
+        if args.list_monitors:
+            if sys.platform != "win32":
+                raise RuntimeError("Listing monitors requires Windows")
+            for m in list_monitors():
+                print(f"{m['Name'] or 'Unmapped'}: number {m['Number']}, "
+                      f"position ({m['Left']}, {m['Top']}), "
+                      f"{m['Width']}x{m['Height']}"
+                      f"{' (primary)' if m['Primary'] else ''}; ID {m['Id']}")
+            return
         directory = (ROOT / config["image_directory"]).resolve()
         sources = [p for p in directory.rglob("*") if p.is_file()
                    and p.suffix.lower() in EXTENSIONS and not p.is_relative_to(output)]
@@ -116,7 +150,7 @@ def main():
             render(sources, output/"preview.jpg", w,h,zoom)
             print(output/"preview.jpg")
         elif sys.platform == "win32":
-            windows_apply(sources, output, zoom)
+            windows_apply(sources, output, zoom, args.monitor)
         else:
             raise RuntimeError("Wallpaper application requires Windows; use --preview")
     except Exception:
