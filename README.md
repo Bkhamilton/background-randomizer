@@ -35,6 +35,8 @@ To refresh only one display, first list the active Windows display names and the
 
 The task runs every two hours and at login, without a console window; overlapping scheduled executions are suppressed. It runs only in your interactive user session. No network service is required after installation.
 
+Wallpaper rotations skip image generation when the session is locked or Windows is showing a secure desktop (such as a UAC prompt), and log the skip. The task may still briefly launch to check this state. If you lock during generation, the in-progress rendering may finish, but the script checks again before applying wallpapers. Skipped rotations wait for the next scheduled run; unlocking does not trigger a catch-up run. Preview generation and monitor listing remain available. Existing installations use this check automatically without reinstalling the task.
+
 ## Settings
 
 Edit config.json (created from config.example.json). Paths can be relative to the repository or absolute. Use forward slashes or escaped backslashes in JSON.

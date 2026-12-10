@@ -10,6 +10,52 @@ import wallpaper
 
 
 class WallpaperLoggingTests(unittest.TestCase):
+    def setUp(self):
+        unlocked = patch.object(wallpaper, "session_unlocked", return_value=True)
+        self.unlocked = unlocked.start()
+        self.addCleanup(unlocked.stop)
+
+    def test_locked_session_skips_generation(self):
+        self.unlocked.return_value = False
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(wallpaper, "list_monitors") as monitors, \
+                 patch.object(wallpaper, "render") as render, \
+                 patch.object(wallpaper, "desktop_invoke") as invoke, \
+                 self.assertLogs(level="INFO") as logs:
+                wallpaper.windows_apply([], Path(directory), 1)
+            monitors.assert_not_called()
+            render.assert_not_called()
+            invoke.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertIn("Skipping rotation", logs.output[-1])
+
+    def test_lock_during_generation_prevents_application(self):
+        self.unlocked.side_effect = [True, False]
+        monitor = {"Id": "display-a", "Width": 10, "Height": 10}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "existing.jpg"
+            existing.write_bytes(b"existing wallpaper")
+            with patch.object(wallpaper, "list_monitors", return_value=[monitor]), \
+                 patch.object(wallpaper, "render", return_value=(Path("image.tif"), (0, 0, 10, 10))), \
+                 patch.object(wallpaper, "desktop_invoke") as invoke, \
+                 self.assertLogs(level="INFO") as logs:
+                wallpaper.windows_apply([], root, 1)
+            invoke.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [existing])
+            self.assertEqual(existing.read_bytes(), b"existing wallpaper")
+            self.assertIn("locked during generation", logs.output[-1])
+
+    def test_session_check_error_does_not_allow_rotation(self):
+        self.unlocked.side_effect = OSError("Unable to query input desktop")
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(wallpaper, "render") as render, \
+                 patch.object(wallpaper, "desktop_invoke") as invoke, \
+                 self.assertRaisesRegex(OSError, "Unable to query input desktop"):
+                wallpaper.windows_apply([], Path(directory), 1)
+            render.assert_not_called()
+            invoke.assert_not_called()
+
     def test_render_logs_source_and_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

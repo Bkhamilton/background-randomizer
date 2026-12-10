@@ -104,7 +104,8 @@ class BlankTests(unittest.TestCase):
                 target.write_bytes(b"new wallpaper")
                 return Path("source.png"), (0, 0, width, height)
 
-            with patch.object(wallpaper, "list_monitors", return_value=monitors), \
+            with patch.object(wallpaper, "session_unlocked", return_value=True), \
+                 patch.object(wallpaper, "list_monitors", return_value=monitors), \
                  patch.object(wallpaper, "render", side_effect=render_crop), \
                  patch.object(wallpaper, "desktop_invoke") as invoke, \
                  self.assertRaises(NoValidCrop):

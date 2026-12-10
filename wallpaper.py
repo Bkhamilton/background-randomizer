@@ -132,7 +132,40 @@ def list_monitors():
         raise RuntimeError("No active monitors found")
     return monitors
 
+def session_unlocked():
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetUserObjectInformationW.restype = wintypes.BOOL
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.CloseDesktop.restype = wintypes.BOOL
+    desktop = user32.OpenInputDesktop(0, False, 1)
+    if not desktop:
+        error = ctypes.get_last_error()
+        if error == 5:
+            logging.info("Input desktop is inaccessible; session may be locked")
+            return False
+        raise ctypes.WinError(error)
+    try:
+        name = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD()
+        if not user32.GetUserObjectInformationW(
+                desktop, 2, name, ctypes.sizeof(name), ctypes.byref(needed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return name.value.casefold() == "default"
+    finally:
+        if not user32.CloseDesktop(desktop):
+            raise ctypes.WinError(ctypes.get_last_error())
+
 def windows_apply(sources, output, max_zoom, monitor_number=None, config=None):
+    if not session_unlocked():
+        logging.info("Skipping rotation: session is locked or the desktop is not interactive")
+        return
     monitors = list_monitors()
     if monitor_number is not None:
         selected = [m for m in monitors if m["Number"] == monitor_number]
@@ -152,6 +185,11 @@ def windows_apply(sources, output, max_zoom, monitor_number=None, config=None):
         import shutil
         shutil.rmtree(generation, ignore_errors=True)
         raise
+    if not session_unlocked():
+        logging.info("Skipping wallpaper application: session locked during generation")
+        import shutil
+        shutil.rmtree(generation)
+        return
     manifest = generation / "assignments.json"
     manifest.write_text(json.dumps(assignments), encoding="utf-8")
     args = ["-Mode", "Apply", "-Manifest", str(manifest)]
